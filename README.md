@@ -27,20 +27,36 @@ or runtime dependencies are needed. Alternatively, run `python3 -m http.server
 Keyboard works at every window size, including on a tablet with a keyboard:
 W/S or Up/Down move; A/D turn; Left/Right aim the turret; tap/hold Space fires
 or charges; R reloads; P pauses. Mouse click/hold on the battlefield also fires
-or charges. Touch uses a left joystick, automatic turret aiming and tap/hold Fire.
+or charges.
 
-Motion is **off by default**. On a supported touch device, tap **Motion: Off**
-to request access. Hold the device steady until the first real reading centers
-it, then tilt gently. **Calibrate** recenters it. The joystick overrides motion;
-keyboard movement/turning takes precedence independently on each axis. Turning
-motion off, pausing, losing focus or restarting releases its sensor listeners.
-After pausing, tap Motion again if you want to resume using it.
+**Touch:** put your left thumb down anywhere on the lower-left of the screen and
+a joystick appears under it — push to drive and turn. The turret auto-aims at
+the nearest enemy ahead; tap Fire to shoot, hold it to charge a mega blast.
 
-Motion needs a supported browser, sensor access and a secure context (normally
-HTTPS on an iPad). If denied, unsupported, unavailable or stalled, use the same
-keyboard/joystick controls; the game keeps running. Screen rotation recenters
-on the next valid sample. Actual Safari permission prompts and physical tilt
-still need a real iPad check.
+**Tilt (optional, off by default):** tap **Tilt**, allow motion access, then
+steer by tilting the device like a steering wheel. Your left thumb still drives
+forward and back; a firm sideways push on the stick overrides tilt. Level is
+straight ahead, so how far back you recline the device never matters and there
+is nothing to calibrate. **Straighten** sets your current hold as straight ahead
+if you hold it slightly crooked. Tilt needs HTTPS (the GitHub Pages link works)
+and sensor support; if it's unavailable the joystick does everything.
+
+### December 2026 refresh
+
+- Tilt steering rebuilt as a steering wheel (see `motion-controls.js`). The old
+  version read throttle from forward/back tilt, used a roll formula that blew up
+  when the device was held upright, and calibrated to whatever angle the first
+  reading happened to be.
+- Floating joystick, sharper rendering on Retina screens, and a barrel that no
+  longer covers the target on phones.
+- New enemy: **mortar trucks** hang back and lob shells. A red ring marks the
+  landing spot; if it's aimed at you, an INCOMING warning counts down. Keep moving.
+  They appear from Armor Push onward.
+- **Kill streaks:** chain kills within ~4 seconds for x2–x4 points. Score is now
+  points (jeep 100, tank 150, mortar 175, boss 1000); campaign progress still
+  counts kills, so encounter length and balance are unchanged.
+- Hit markers, floating score popups, screen shake, a red damage vignette and a
+  low-health pulse.
 
 ## Tests
 

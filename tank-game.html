@@ -808,6 +808,25 @@
       button { transition: none; }
       .overlay-card { animation: none; }
     }
+    /* Refresh: floating joystick across the lower-left of the screen, toast-style
+       tilt status, and controls that don't collide on small screens. */
+    @media (pointer: coarse), (max-width: 900px) {
+      #joystickZone { left: 0; bottom: 0; width: 46vw; height: 64vh; }
+      #joystickBase { left: max(18px, env(safe-area-inset-left)); bottom: max(18px, env(safe-area-inset-bottom)); }
+      #joystickStick { left: calc(max(18px, env(safe-area-inset-left)) + 31px); bottom: calc(max(18px, env(safe-area-inset-bottom)) + 31px); }
+      #joystickZone.active #joystickBase { background: rgba(255, 241, 195, 0.3); border-color: rgba(255, 241, 195, 0.5); }
+      #touchReload { font-size: 12px; }
+      #gyroToggle { top: auto; left: auto; right: max(12px, env(safe-area-inset-right)); bottom: calc(max(12px, env(safe-area-inset-bottom)) + 150px); min-width: 74px; }
+      #gyroCalibrate { top: auto; left: auto; right: max(12px, env(safe-area-inset-right)); bottom: calc(max(12px, env(safe-area-inset-bottom)) + 184px); min-width: 74px; }
+    }
+    @media (pointer: coarse) and (orientation: portrait) {
+      #joystickZone { width: 55vw; height: 42vh; }
+    }
+    #gyroHint { left: 50%; right: auto; top: calc(max(12px, env(safe-area-inset-top)) + 4px); transform: translateX(-50%); max-width: min(70vw, 360px); text-align: center; }
+    @media (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
+      #gyroToggle { bottom: calc(max(10px, env(safe-area-inset-bottom)) + 96px); }
+      #gyroCalibrate { bottom: calc(max(10px, env(safe-area-inset-bottom)) + 130px); }
+    }
   </style>
 </head>
 <body>
@@ -845,8 +864,8 @@
 
   <button id="helpButton" class="ui-button" aria-label="Show controls">?</button>
   <button id="pauseButton" class="ui-button" aria-label="Pause game">P</button>
-  <button id="gyroToggle" aria-label="Toggle gyroscopic steering">Motion: Off</button>
-  <button id="gyroCalibrate" aria-label="Calibrate gyroscopic steering">Calibrate</button>
+  <button id="gyroToggle" aria-label="Toggle tilt steering">Tilt: Off</button>
+  <button id="gyroCalibrate" aria-label="Set current hold as straight ahead">Straighten</button>
 
   <div id="helpPanel" aria-hidden="true">
     <button id="closeHelp" aria-label="Close controls">x</button>
@@ -860,9 +879,11 @@
       <li>R: reload</li>
       <li>P: pause</li>
       <li>Mouse click / hold: fire / charge</li>
-      <li>Touch: left joystick to drive; tap / hold Fire</li>
-      <li>Optional Motion: tap to allow access, hold steady, then tilt to drive. Calibrate recenters; the joystick overrides motion.</li>
-      <li>Motion requires HTTPS and sensor support. If unavailable, use normal controls.</li>
+      <li>Touch: put your left thumb down anywhere on the left side to drive; tap / hold Fire</li>
+      <li>Optional Tilt: tap Tilt, then steer by tilting the device like a steering wheel. Your left thumb still drives forward and back. Straighten fixes a crooked hold.</li>
+      <li>Tilt needs HTTPS and sensor support. If unavailable, the joystick does everything.</li>
+      <li>Mortar trucks lob shells: when a red ring appears around you, move!</li>
+      <li>Kill quickly to chain a streak — up to x4 points.</li>
     </ul>
   </div>
 
@@ -941,6 +962,8 @@ The enemy is in full retreat.</p>
   <script>
     const canvas = document.getElementById("game");
     const ctx = canvas.getContext("2d");
+    let viewW = window.innerWidth;
+    let viewH = window.innerHeight;
     const radar = document.getElementById("radar");
     const rctx = radar.getContext("2d");
 
@@ -1039,8 +1062,24 @@ The enemy is in full retreat.</p>
         turret: "#384726",
         cannonScale: 1.18,
         explosionScale: 1.18
+      },
+      // Hangs back and lobs shells at where you are: keep moving when the red ring appears.
+      mortar: {
+        label: "Mortar",
+        hp: 1,
+        speed: 24,
+        fire: [5600, 7400],
+        size: 0.92,
+        color: "#8c7d5c",
+        turret: "#4c4331",
+        cannonScale: 1.5,
+        explosionScale: 0.9
       }
     };
+    const KILL_POINTS = { jeep: 100, tank: 150, mortar: 175, boss: 1000 };
+    const STREAK_WINDOW_MS = 3800;
+    const MORTAR_FLIGHT_MS = 1900;
+    const MORTAR_BLAST_RADIUS = 105;
 
     // One engine reads reusable theater and encounter data.
     const PHASES = PatrolLevels.createCampaign();
@@ -1054,6 +1093,8 @@ The enemy is in full retreat.</p>
     const touchState = {
       moveX: 0,
       moveY: 0,
+      originX: 0,
+      originY: 0,
       joystickId: null,
       firing: false,
       fireId: null,
@@ -1097,6 +1138,9 @@ The enemy is in full retreat.</p>
       radarContacts: [],
       radarAlert: false,
       lastRadarUpdate: 0,
+      streak: { count: 0, lastKillAt: -Infinity, bestMultiplier: 1 },
+      shake: { until: 0, magnitude: 0 },
+      hitMarkerAt: -Infinity,
       paused: false,
       pausedAt: 0,
       gameOver: false,
@@ -1216,6 +1260,19 @@ The enemy is in full retreat.</p>
       playTone({ frequency: 160, slideTo: 40, duration: 0.58, type: "sawtooth", volume: 0.13 });
     }
 
+    function playMortarLaunchSound() {
+      playTone({ frequency: 1250, slideTo: 420, duration: 1.1, type: "sine", volume: 0.03 });
+    }
+
+    function playMortarImpactSound() {
+      playTone({ frequency: 130, slideTo: 44, duration: 0.42, type: "sawtooth", volume: 0.1 });
+    }
+
+    function playStreakSound(multiplier) {
+      const base = 440 * Math.pow(1.12, multiplier);
+      playTone({ frequency: base, slideTo: base * 1.5, duration: 0.14, type: "triangle", volume: 0.05 });
+    }
+
     function playChargeSound(amount) {
       playTone({ frequency: 220 + amount * 180, slideTo: 260 + amount * 220, duration: 0.08, type: "triangle", volume: 0.022 });
     }
@@ -1239,17 +1296,28 @@ The enemy is in full retreat.</p>
     const motionControls = typeof createMotionControls === "function"
       ? createMotionControls({ onChange: updateGyroToggle })
       : { supported: false, enabled: false, pending: false, calibrated: false,
-          status: "Motion unavailable — keyboard and joystick ready.",
+          status: "Tilt unavailable — joystick and keyboard ready.",
           enable: async () => false, disable() {}, reset() {}, recenter() {},
           read: () => ({ move: 0, turn: 0 }) };
 
+    let lastGyroStatus = "";
+    let gyroHintTimer = 0;
     function updateGyroToggle() {
       gyroToggle.classList.toggle("show", isTouchDevice);
       gyroCalibrate.classList.toggle("show", isTouchDevice && motionControls.enabled);
-      const showStatus = isTouchDevice && (motionControls.enabled || motionControls.pending || motionControls.status !== "Motion off — keyboard and joystick ready.");
-      gyroHint.classList.toggle("show", showStatus);
+      // The status line is a toast: it shows on changes, then gets out of the way.
+      const showStatus = isTouchDevice && motionControls.status !== lastGyroStatus && !/^Tilt steering off/.test(motionControls.status);
+      lastGyroStatus = motionControls.status;
+      if (showStatus) {
+        gyroHint.classList.add("show");
+        window.clearTimeout(gyroHintTimer);
+        gyroHintTimer = window.setTimeout(() => {
+          gyroHint.classList.remove("show");
+          document.body.classList.remove("motion-status");
+        }, motionControls.pending ? 6000 : 3200);
+      }
       document.body.classList.toggle("motion-status", showStatus);
-      gyroToggle.textContent = motionControls.pending ? "Cancel Motion" : `Motion: ${motionControls.enabled ? "On" : "Off"}`;
+      gyroToggle.textContent = motionControls.pending ? "Cancel Tilt" : `Tilt: ${motionControls.enabled ? "On" : "Off"}`;
       gyroToggle.setAttribute("aria-pressed", String(motionControls.enabled));
       gyroToggle.disabled = !motionControls.supported;
       gyroToggle.title = motionControls.status;
@@ -1269,21 +1337,33 @@ The enemy is in full retreat.</p>
       if (isTouchDevice) {
         return {
           halfFov: 0.76,
-          horizon: canvas.height * 0.5,
+          horizon: viewH * 0.5,
           scaleBase: 760,
           barrelYOffset: 62,
           barrelLift: 24,
-          crosshairY: canvas.height * 0.54,
+          crosshairY: viewH * 0.54,
         };
       }
       return {
         halfFov: 0.66,
-        horizon: canvas.height * 0.54,
+        horizon: viewH * 0.54,
         scaleBase: 900,
         barrelYOffset: 0,
         barrelLift: 0,
-        crosshairY: canvas.height * 0.58,
+        crosshairY: viewH * 0.58,
       };
+    }
+
+    // Barrel geometry scales with the screen so the muzzle always stops below the
+    // crosshair; on phones the old fixed 350px barrel covered the target.
+    function getBarrelGeometry() {
+      const camera = getCameraConfig();
+      const s = clamp(viewH / 760, 0.52, 1.15);
+      const bob = Math.sin(world.player.bob) * 5 * s;
+      const recoil = world.player.recoil * 42 * s;
+      const turretShift = (world.player.turretAngle / TURRET_LIMIT) * 72 * s * 0.22;
+      const tipY = camera.crosshairY + Math.max(58, 96 * s) + recoil + bob;
+      return { s, bob, recoil, turretShift, tipY, centerX: viewW * 0.5 };
     }
 
     function isCompactMobileHud() {
@@ -1292,8 +1372,13 @@ The enemy is in full retreat.</p>
 
     function resize() {
       updateViewportVars();
-      canvas.width = window.innerWidth;
-      canvas.height = window.visualViewport ? Math.round(window.visualViewport.height) : window.innerHeight;
+      viewW = window.innerWidth;
+      viewH = window.visualViewport ? Math.round(window.visualViewport.height) : window.innerHeight;
+      // Render at device resolution (capped) so Retina phones and iPads stay crisp.
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = Math.round(viewW * dpr);
+      canvas.height = Math.round(viewH * dpr);
+      ctx.setTransform(canvas.width / viewW, 0, 0, canvas.height / viewH, 0, 0);
       updateOrientationPrompt();
       updateGyroToggle();
     }
@@ -1583,9 +1668,31 @@ The enemy is in full retreat.</p>
       });
     }
 
+    function addShake(magnitude, duration, now) {
+      if (now + duration > world.shake.until || magnitude > world.shake.magnitude) {
+        world.shake.magnitude = Math.max(magnitude, now < world.shake.until ? world.shake.magnitude : 0);
+        world.shake.until = now + duration;
+      }
+    }
+
+    // Quick kills chain into a streak multiplier (x2 .. x4) for points only;
+    // campaign progress still counts kills, so balance is unchanged.
+    function awardKill(enemy, now) {
+      const streak = world.streak;
+      streak.count = now - streak.lastKillAt <= STREAK_WINDOW_MS ? streak.count + 1 : 1;
+      streak.lastKillAt = now;
+      const multiplier = Math.min(4, streak.count);
+      streak.bestMultiplier = Math.max(streak.bestMultiplier, multiplier);
+      const points = (enemy.boss ? KILL_POINTS.boss : KILL_POINTS[enemy.kind] || 100) * multiplier;
+      world.score += points;
+      world.effects.push({ kind: "popup", x: enemy.x, y: enemy.y, bornAt: now, life: 1100, text: `+${points}`, multiplier });
+      if (multiplier > 1) playStreakSound(multiplier);
+    }
+
     function destroyEnemy(enemy, now) {
       enemy.alive = false;
-      world.score += 1;
+      awardKill(enemy, now);
+      addShake(enemy.boss ? 16 : enemy.kind === "tank" ? 5 : 3, enemy.boss ? 650 : 220, now);
       if (!enemy.boss) world.regularKills += 1;
       if (enemy.boss) {
         playBossDestroyedSound();
@@ -1609,6 +1716,7 @@ The enemy is in full retreat.</p>
       if (!enemy || !enemy.alive) return;
       enemy.hp -= damage;
       enemy.hitFlash = now;
+      world.hitMarkerAt = now;
       if (enemy.hp <= 0) destroyEnemy(enemy, now);
       else world.effects.push({ kind: "hit", x: enemy.x, y: enemy.y, bornAt: now, life: 220, radius: 24 });
     }
@@ -2038,6 +2146,12 @@ The enemy is in full retreat.</p>
       world.projectiles = [];
       world.effects = [];
       world.score = 0;
+      world.streak.count = 0;
+      world.streak.lastKillAt = -Infinity;
+      world.streak.bestMultiplier = 1;
+      world.shake.until = 0;
+      world.shake.magnitude = 0;
+      world.hitMarkerAt = -Infinity;
       world.regularKills = 0;
       world.gameOver = false;
       world.victory = false;
@@ -2315,6 +2429,50 @@ The enemy is in full retreat.</p>
       }
     }
 
+    function fireMortar(enemy, now) {
+      const dx = world.player.x - enemy.x;
+      const dy = world.player.y - enemy.y;
+      if (Math.hypot(dx, dy) > 1250) return;
+      // Aim at where the player is now, with a little scatter; moving dodges it.
+      const scatter = rand(0, 46);
+      const spread = rand(0, TAU);
+      enemy.recoil = 1;
+      enemy.lastShotAt = now;
+      world.projectiles.push({
+        kind: "mortarShell",
+        x0: enemy.x,
+        y0: enemy.y,
+        x1: world.player.x + Math.cos(spread) * scatter,
+        y1: world.player.y + Math.sin(spread) * scatter,
+        bornAt: now,
+        landAt: now + MORTAR_FLIGHT_MS,
+        life: MORTAR_FLIGHT_MS + 80,
+        resolved: false,
+      });
+      world.lastEnemyShotAt = now;
+      playMortarLaunchSound();
+    }
+
+    // Shared by direct shells and mortar blasts.
+    function damagePlayer(now) {
+      if (world.gameOver || now < world.player.invincibleUntil) return false;
+      if (world.activeBonus?.type === "armor") {
+        world.player.invincibleUntil = now + 220;
+        return false;
+      }
+      world.player.health -= 1;
+      world.player.invincibleUntil = now + HIT_INVINCIBLE_MS;
+      world.player.lastHitAt = now;
+      world.player.lastRegenAt = now;
+      addShake(11, 320, now);
+      if (world.player.health <= 0) {
+        world.player.health = 0;
+        world.gameOver = true;
+        playPlayerDestroyedSound();
+      }
+      return true;
+    }
+
     function switchWeather(now) {
       const choices = currentTheater().weatherModes.filter((mode) => mode !== world.weather);
       if (!choices.length) { world.nextWeatherAt = now + 30000; return; }
@@ -2331,7 +2489,9 @@ The enemy is in full retreat.</p>
       shift(world.bonusRound, ["endsAt"]);
       if (world.activeBonus) shift(world.activeBonus, ["until"]);
       for (const enemy of world.enemies) shift(enemy, ["fireAt", "stateUntil", "hitFlash", "lastShotAt"]);
-      for (const shot of world.projectiles) shift(shot, ["bornAt", "impactAt"]);
+      for (const shot of world.projectiles) shift(shot, ["bornAt", "impactAt", "landAt"]);
+      shift(world.streak, ["lastKillAt"]);
+      shift(world.shake, ["until"]);
       for (const effect of world.effects) shift(effect, ["bornAt"]);
       for (const pickup of world.pickups) shift(pickup, ["bornAt"]);
     }
@@ -2368,8 +2528,12 @@ The enemy is in full retreat.</p>
       const turnKeysHeld = keys.KeyA || keys.KeyD;
       const motion = motionControls.read(dt);
       const joystickHeld = touchState.joystickId !== null;
+      // Tilt mode is a racing-game split: tilt steers, the thumb drives. A deliberate
+      // sideways push on the stick still overrides tilt steering.
+      const tiltSteering = motionControls.enabled;
+      const stickTurn = joystickHeld && (!tiltSteering || Math.abs(touchState.moveX) > 0.45);
       const moveInput = moveKeysHeld ? keyboardMove : joystickHeld ? clamp(-touchState.moveY, -1, 1) : motion.move;
-      const turnInput = turnKeysHeld ? keyboardTurn : joystickHeld ? clamp(touchState.moveX, -1, 1) : motion.turn;
+      const turnInput = turnKeysHeld ? keyboardTurn : stickTurn ? clamp(touchState.moveX, -1, 1) : motion.turn;
 
       const turnSpeed = 1.22;
       world.player.angle += turnInput * turnSpeed * dt;
@@ -2465,19 +2629,27 @@ The enemy is in full retreat.</p>
         enemy.angle += clamp(angleWrap(targetAngle - enemy.angle), -1.2 * dt, 1.2 * dt);
 
         if (enemy.state === "advance") {
-          const stopDistance = enemy.boss ? 390 : enemy.kind === "tank" ? 340 : 300;
+          const mortar = enemy.kind === "mortar";
+          const stopDistance = enemy.boss ? 390 : enemy.kind === "tank" ? 340 : mortar ? 760 : 300;
           if (distance > stopDistance) {
             enemy.moving = true;
             enemy.travel = (enemy.travel || 0) + enemy.speed * dt;
             enemy.x += Math.cos(enemy.angle) * enemy.speed * dt;
             enemy.y += Math.sin(enemy.angle) * enemy.speed * dt;
+          } else if (mortar && distance < 560) {
+            // Mortars back away from a charging player, which makes them worth chasing.
+            enemy.moving = true;
+            enemy.travel = (enemy.travel || 0) + enemy.speed * dt;
+            enemy.x -= Math.cos(enemy.angle) * enemy.speed * 0.8 * dt;
+            enemy.y -= Math.sin(enemy.angle) * enemy.speed * 0.8 * dt;
           }
           if (now >= enemy.fireAt) {
             const crowdingShotWindow = world.mode === "arena" && isOpeningGrace(now) && now - world.lastEnemyShotAt < 1200;
             if (!crowdingShotWindow) {
               enemy.state = "fire";
               enemy.stateUntil = now + 880;
-              fireEnemy(enemy, now);
+              if (enemy.kind === "mortar") fireMortar(enemy, now);
+              else fireEnemy(enemy, now);
             }
             const fireRange = enemy.boss ? currentPhase().boss.fire : ENEMY_TYPES[enemy.kind].fire;
             enemy.fireAt = now + rand(fireRange[0] * 1.08, fireRange[1] * 1.1);
@@ -2513,21 +2685,18 @@ The enemy is in full retreat.</p>
           const dx = world.player.x - shot.x;
           const dy = world.player.y - shot.y;
           if (Math.hypot(dx, dy) < 50 && !world.gameOver) {
-            if (now < world.player.invincibleUntil) continue;
-            if (world.activeBonus?.type === "armor") {
-              world.player.invincibleUntil = now + 220;
-              continue;
-            }
-            world.player.health -= 1;
-            world.player.invincibleUntil = now + HIT_INVINCIBLE_MS;
-            world.player.lastHitAt = now;
-            world.player.lastRegenAt = now;
-            if (world.player.health <= 0) {
-              world.player.health = 0;
-              world.gameOver = true;
-              playPlayerDestroyedSound();
-            }
+            damagePlayer(now);
             continue;
+          }
+        } else if (shot.kind === "mortarShell") {
+          if (!shot.resolved && now >= shot.landAt) {
+            shot.resolved = true;
+            playMortarImpactSound();
+            world.effects.push({ kind: "explosion", x: shot.x1, y: shot.y1, bornAt: now, life: 620, radius: MORTAR_BLAST_RADIUS * 0.8 });
+            world.effects.push({ kind: "dust", x: shot.x1, y: shot.y1, bornAt: now, life: 700, radius: MORTAR_BLAST_RADIUS });
+            const near = Math.hypot(world.player.x - shot.x1, world.player.y - shot.y1);
+            if (near < MORTAR_BLAST_RADIUS) damagePlayer(now);
+            else if (near < MORTAR_BLAST_RADIUS * 2.4) addShake(4, 200, now);
           }
         } else if (shot.kind === "playerShot" && !shot.resolved && now >= shot.impactAt) {
           shot.resolved = true;
@@ -2548,6 +2717,7 @@ The enemy is in full retreat.</p>
               life: 1150,
               radius: 320,
             });
+            addShake(13, 420, now);
           } else {
             const target = shot.targetEnemy && shot.targetEnemy.alive ? shot.targetEnemy : null;
             if (target) {
@@ -2593,7 +2763,7 @@ The enemy is in full retreat.</p>
       const nx = angle / camera.halfFov;
       const scale = camera.scaleBase / distance;
       return {
-        x: canvas.width * 0.5 + nx * canvas.width * 0.48,
+        x: viewW * 0.5 + nx * viewW * 0.48,
         y: camera.horizon + 120 / distance,
         scale,
         distance
@@ -2612,11 +2782,11 @@ The enemy is in full retreat.</p>
         top = "#ef8a65";
         bottom = "#f7c37d";
       }
-      const sky = ctx.createLinearGradient(0, 0, 0, canvas.height * 0.62);
+      const sky = ctx.createLinearGradient(0, 0, 0, viewH * 0.62);
       sky.addColorStop(0, top);
       sky.addColorStop(1, bottom);
       ctx.fillStyle = sky;
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillRect(0, 0, viewW, viewH);
     }
 
     function drawHazards() {
@@ -2672,7 +2842,7 @@ The enemy is in full retreat.</p>
     function drawGround() {
       const camera = getCameraConfig();
       const horizon = camera.horizon;
-      const groundGradient = ctx.createLinearGradient(0, horizon, 0, canvas.height);
+      const groundGradient = ctx.createLinearGradient(0, horizon, 0, viewH);
       if (world.bonusRound.active) {
         groundGradient.addColorStop(0, "#6a3ad3");
         groundGradient.addColorStop(0.52, "#ff7f50");
@@ -2684,19 +2854,19 @@ The enemy is in full retreat.</p>
         groundGradient.addColorStop(1, world.weather === "sunset" ? "#94663a" : ground[2]);
       }
       ctx.fillStyle = groundGradient;
-      ctx.fillRect(0, horizon, canvas.width, canvas.height - horizon);
+      ctx.fillRect(0, horizon, viewW, viewH - horizon);
 
       ctx.fillStyle = "rgba(255, 239, 196, 0.08)";
       for (let i = 0; i < 6; i += 1) {
         ctx.beginPath();
-        ctx.ellipse(canvas.width * (0.1 + i * 0.18), horizon + 120 + (i % 2) * 34, canvas.width * 0.16, 42 + i * 4, 0, 0, TAU);
+        ctx.ellipse(viewW * (0.1 + i * 0.18), horizon + 120 + (i % 2) * 34, viewW * 0.16, 42 + i * 4, 0, 0, TAU);
         ctx.fill();
       }
 
       ctx.fillStyle = world.bonusRound.active ? "#ff5eb1" : world.weather === "sunset" ? "#ad7543" : currentTheater().palette.hills;
       for (let i = 0; i < 5; i += 1) {
-        const width = canvas.width * (0.26 + i * 0.12);
-        const x = i * canvas.width * 0.22 - 120;
+        const width = viewW * (0.26 + i * 0.12);
+        const x = i * viewW * 0.22 - 120;
         const y = horizon + 24 + (i % 2) * 18;
         const parallax = Math.sin(getViewAngle() + i) * 16;
         const backdrop = currentTheater().backdrop;
@@ -2716,7 +2886,7 @@ The enemy is in full retreat.</p>
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(0, horizon);
-      ctx.lineTo(canvas.width, horizon);
+      ctx.lineTo(viewW, horizon);
       ctx.stroke();
 
       drawHazards();
@@ -2727,7 +2897,7 @@ The enemy is in full retreat.</p>
         const p = projectToScreen(mark.x, mark.y);
         if (!p || p.distance < 140 || p.distance > 1450) continue;
         const groundY = p.y + 75 * p.scale;
-        if (groundY < horizon + 10 || groundY > canvas.height + 10) continue;
+        if (groundY < horizon + 10 || groundY > viewH + 10) continue;
         if (mark.kind === "line") {
           const len = Math.max(6, mark.size * p.scale * 2.4);
           const tilt = mark.angle - getViewAngle() * 0.18;
@@ -2807,7 +2977,9 @@ The enemy is in full retreat.</p>
             ? "#ff58d2"
             : enemy.kind === "tank"
               ? "#4df0ff"
-              : "#ffe867"
+              : enemy.kind === "mortar"
+                ? "#9dff7a"
+                : "#ffe867"
           : enemy.color;
 
         ctx.save();
@@ -2826,10 +2998,25 @@ The enemy is in full retreat.</p>
         ctx.fillRect(-bodyW / 2, -bodyH * 0.26, bodyW, bodyH * 0.26);
         ctx.fillStyle = enemy.turretColor;
         ctx.fillRect(-turretW / 2, -bodyH - turretH + 4 * p.scale, turretW, turretH);
-        ctx.fillRect(-barrelW / 2, -bodyH - barrelH + (enemy.recoil || 0) * 6 * p.scale, barrelW, barrelH);
-        ctx.fillStyle = enemy.kind === "jeep" ? "#5a4128" : "#2f2418";
-        ctx.fillRect(-bodyW * 0.56, -bodyH + 8 * p.scale, bodyW * (enemy.kind === "jeep" ? 0.12 : 0.18), bodyH * 0.78);
-        ctx.fillRect(bodyW * (enemy.kind === "jeep" ? 0.44 : 0.38), -bodyH + 8 * p.scale, bodyW * (enemy.kind === "jeep" ? 0.12 : 0.18), bodyH * 0.78);
+        if (enemy.kind === "mortar") {
+          ctx.save();
+          ctx.translate(0, -bodyH - turretH * 0.4 + (enemy.recoil || 0) * 5 * p.scale);
+          ctx.rotate(-0.5);
+          ctx.fillRect(-barrelW * 0.9, -barrelH * 0.95, barrelW * 1.8, barrelH * 0.95);
+          ctx.fillStyle = "#2b261d";
+          ctx.fillRect(-barrelW * 0.9, -barrelH * 0.95, barrelW * 1.8, Math.max(1, 4 * p.scale));
+          ctx.restore();
+          // Ammo crates in the truck bed.
+          ctx.fillStyle = "#6d6040";
+          ctx.fillRect(-bodyW * 0.42, -bodyH - 8 * p.scale, bodyW * 0.18, 10 * p.scale);
+          ctx.fillRect(bodyW * 0.24, -bodyH - 8 * p.scale, bodyW * 0.18, 10 * p.scale);
+        } else {
+          ctx.fillRect(-barrelW / 2, -bodyH - barrelH + (enemy.recoil || 0) * 6 * p.scale, barrelW, barrelH);
+        }
+        const wheeled = enemy.kind === "jeep" || enemy.kind === "mortar";
+        ctx.fillStyle = wheeled ? "#5a4128" : "#2f2418";
+        ctx.fillRect(-bodyW * 0.56, -bodyH + 8 * p.scale, bodyW * (wheeled ? 0.12 : 0.18), bodyH * 0.78);
+        ctx.fillRect(bodyW * (wheeled ? 0.44 : 0.38), -bodyH + 8 * p.scale, bodyW * (wheeled ? 0.12 : 0.18), bodyH * 0.78);
         const treadOffset = ((enemy.travel || 0) * 0.1) % 1;
         ctx.fillStyle = "rgba(255,235,186,0.2)";
         for (let tread = 0; tread < 3; tread += 1) {
@@ -2874,16 +3061,16 @@ The enemy is in full retreat.</p>
 
     function drawEdgeIndicators() {
       const margin = 42;
-      const cx = canvas.width * 0.5;
-      const cy = canvas.height * 0.58;
+      const cx = viewW * 0.5;
+      const cy = viewH * 0.58;
       const nearby = world.enemies.filter((enemy) => enemy.alive).map((enemy) => {
         const dx = enemy.x - world.player.x;
         const dy = enemy.y - world.player.y;
         return { enemy, dist: Math.hypot(dx, dy), rel: angleWrap(Math.atan2(dy, dx) - getViewAngle()) };
       }).filter((item) => item.dist < 760 && Math.abs(item.rel) > 0.66);
       for (const item of nearby) {
-        const edgeX = clamp(cx + Math.cos(item.rel) * (canvas.width * 0.42), margin, canvas.width - margin);
-        const edgeY = clamp(cy + Math.sin(item.rel) * (canvas.height * 0.32), margin, canvas.height - margin);
+        const edgeX = clamp(cx + Math.cos(item.rel) * (viewW * 0.42), margin, viewW - margin);
+        const edgeY = clamp(cy + Math.sin(item.rel) * (viewH * 0.32), margin, viewH - margin);
         const size = item.enemy.boss ? 20 : item.dist < 400 ? 18 : 13;
         ctx.save();
         ctx.translate(edgeX, edgeY);
@@ -2911,9 +3098,9 @@ The enemy is in full retreat.</p>
           const p0 = projectToScreen(ax, ay);
           const p1 = projectToScreen(bx, by);
           if (!p1) continue;
-          const camera = getCameraConfig();
-          const originX = canvas.width * 0.5 + (world.player.turretAngle / TURRET_LIMIT) * 72;
-          const originY = canvas.height - 220 + world.player.recoil * 18 + camera.barrelYOffset;
+          const muzzle = getBarrelGeometry();
+          const originX = muzzle.centerX + muzzle.turretShift;
+          const originY = muzzle.tipY;
           const rainbow = [
             "rgba(255,90,122,0.95)",
             "rgba(255,190,92,0.95)",
@@ -2930,6 +3117,36 @@ The enemy is in full retreat.</p>
           ctx.moveTo(p0 ? p0.x : originX, p0 ? p0.y + 36 * (p0.scale || 1) : originY);
           ctx.lineTo(p1.x, p1.y + 32 * p1.scale);
           ctx.stroke();
+        } else if (shot.kind === "mortarShell") {
+          if (shot.resolved) continue;
+          const t = clamp((now - shot.bornAt) / MORTAR_FLIGHT_MS, 0, 1);
+          const ring = projectToScreen(shot.x1, shot.y1);
+          if (ring && ring.distance > 170) {
+            const pulse = 0.55 + Math.sin(now * 0.025) * 0.25;
+            const rx = Math.min(viewW * 0.3, MORTAR_BLAST_RADIUS * ring.scale * 1.5);
+            const ry = Math.min(viewH * 0.08, MORTAR_BLAST_RADIUS * ring.scale * 0.38);
+            const cy = ring.y + 55 * ring.scale;
+            ctx.fillStyle = `rgba(255,70,48,${0.1 + t * 0.22})`;
+            ctx.beginPath();
+            ctx.ellipse(ring.x, cy, rx * t, ry * t, 0, 0, TAU);
+            ctx.fill();
+            ctx.strokeStyle = `rgba(255,86,60,${pulse})`;
+            ctx.lineWidth = Math.max(2, 4 * ring.scale);
+            ctx.beginPath();
+            ctx.ellipse(ring.x, cy, rx, ry, 0, 0, TAU);
+            ctx.stroke();
+          }
+          // Shell position along a high arc.
+          const sx = shot.x0 + (shot.x1 - shot.x0) * t;
+          const sy = shot.y0 + (shot.y1 - shot.y0) * t;
+          const lift = Math.sin(t * Math.PI) * 520;
+          const p = projectToScreen(sx, sy);
+          if (p) {
+            ctx.fillStyle = "#2d2620";
+            ctx.beginPath();
+            ctx.arc(p.x, p.y + 40 * p.scale - lift * p.scale, Math.max(3, 9 * p.scale), 0, TAU);
+            ctx.fill();
+          }
         } else if (shot.kind === "enemyShot") {
           const p = projectToScreen(shot.x, shot.y);
           if (!p) continue;
@@ -2975,6 +3192,23 @@ The enemy is in full retreat.</p>
           ctx.beginPath();
           ctx.ellipse(p.x, p.y + 54 * p.scale, effect.radius * p.scale * (0.45 + age), effect.radius * p.scale * 0.18 * (0.6 + age), 0, 0, TAU);
           ctx.fill();
+        } else if (effect.kind === "popup") {
+          const p = projectToScreen(effect.x, effect.y);
+          if (!p) continue;
+          const age = (now - effect.bornAt) / effect.life;
+          const alpha = age < 0.75 ? 1 : 1 - (age - 0.75) / 0.25;
+          const y = p.y - 30 * Math.max(0.6, p.scale) - age * 46;
+          ctx.save();
+          ctx.globalAlpha = clamp(alpha, 0, 1);
+          ctx.textAlign = "center";
+          ctx.font = `800 ${effect.multiplier > 1 ? 24 : 20}px Trebuchet MS`;
+          ctx.lineWidth = 4;
+          ctx.strokeStyle = "rgba(60,32,12,0.7)";
+          const label = effect.multiplier > 1 ? `${effect.text}  x${effect.multiplier}` : effect.text;
+          ctx.strokeText(label, p.x, y);
+          ctx.fillStyle = effect.multiplier >= 3 ? "#ff9f58" : effect.multiplier === 2 ? "#ffe27a" : "#fff6dc";
+          ctx.fillText(label, p.x, y);
+          ctx.restore();
         } else if (effect.kind === "hit") {
           const p = projectToScreen(effect.x, effect.y);
           if (!p) continue;
@@ -3012,47 +3246,53 @@ The enemy is in full retreat.</p>
     }
 
     function drawBarrel(now) {
-      const camera = getCameraConfig();
-      const bobOffset = Math.sin(world.player.bob) * 5;
-      const recoilOffset = world.player.recoil * 42;
-      const baseY = canvas.height + 16 + recoilOffset + bobOffset + camera.barrelYOffset;
-      const centerX = canvas.width * 0.5;
-      const turretShift = (world.player.turretAngle / TURRET_LIMIT) * 72;
+      const g = getBarrelGeometry();
+      const { s: k, centerX } = g;
+      const bottom = viewH + 16 * k;
+      const shift = g.recoil + g.bob;
+      const hullTop = viewH - 122 * k + shift;
+      // Hull wedges and mantlet.
       ctx.fillStyle = "#58665f";
-      ctx.fillRect(centerX - 24, canvas.height - 126 + recoilOffset + bobOffset + camera.barrelLift, 48, 136);
-      const barrelShade = ctx.createLinearGradient(centerX - 10, 0, centerX + 10, 0);
+      ctx.fillRect(centerX - 24 * k, viewH - 126 * k + shift, 48 * k, 140 * k);
+      ctx.fillStyle = "#44514d";
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(centerX + side * 132 * k, bottom + shift);
+        ctx.lineTo(centerX + side * 60 * k, hullTop);
+        ctx.lineTo(centerX + side * 12 * k, hullTop);
+        ctx.lineTo(centerX + side * 12 * k, bottom + shift);
+        ctx.fill();
+      }
+      // Barrel runs from the mantlet to just below the crosshair.
+      const tipX = centerX + g.turretShift;
+      const barrelShade = ctx.createLinearGradient(tipX - 10 * k, 0, tipX + 10 * k, 0);
       barrelShade.addColorStop(0, "#647a70");
       barrelShade.addColorStop(0.4, "#94a99d");
       barrelShade.addColorStop(1, "#53685e");
       ctx.fillStyle = barrelShade;
-      ctx.fillRect(centerX - 10 + turretShift * 0.22, canvas.height - 338 + recoilOffset + bobOffset + camera.barrelYOffset, 20, 244);
-      ctx.fillStyle = "#44514d";
       ctx.beginPath();
-      ctx.moveTo(centerX - 132, baseY);
-      ctx.lineTo(centerX - 60, canvas.height - 122 + recoilOffset + bobOffset + camera.barrelLift);
-      ctx.lineTo(centerX - 12, canvas.height - 122 + recoilOffset + bobOffset + camera.barrelLift);
-      ctx.lineTo(centerX - 12, baseY);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.moveTo(centerX + 132, baseY);
-      ctx.lineTo(centerX + 60, canvas.height - 122 + recoilOffset + bobOffset + camera.barrelLift);
-      ctx.lineTo(centerX + 12, canvas.height - 122 + recoilOffset + bobOffset + camera.barrelLift);
-      ctx.lineTo(centerX + 12, baseY);
+      ctx.moveTo(centerX - 12 * k, hullTop + 30 * k);
+      ctx.lineTo(tipX - 8 * k, g.tipY);
+      ctx.lineTo(tipX + 8 * k, g.tipY);
+      ctx.lineTo(centerX + 12 * k, hullTop + 30 * k);
+      ctx.closePath();
       ctx.fill();
       ctx.fillStyle = "#96aaa1";
-      ctx.fillRect(centerX - 8 + turretShift * 0.22, canvas.height - 350 + recoilOffset + bobOffset + camera.barrelYOffset, 16, 66);
+      ctx.fillRect(tipX - 9 * k, g.tipY - 4 * k, 18 * k, 46 * k);
+      ctx.fillStyle = "#3b4743";
+      ctx.fillRect(tipX - 9 * k, g.tipY + 38 * k, 18 * k, 4 * k);
       if (world.player.lastFireAt && now - world.player.lastFireAt < 95) {
         const alpha = 1 - (now - world.player.lastFireAt) / 95;
         ctx.fillStyle = `rgba(255,229,152,${alpha * 0.85})`;
         ctx.beginPath();
-        ctx.ellipse(centerX + turretShift * 0.22, canvas.height - 353 + recoilOffset + bobOffset + camera.barrelYOffset, 9 + 10 * alpha, 16 + 12 * alpha, 0, 0, TAU);
+        ctx.ellipse(tipX, g.tipY - 8 * k, (9 + 10 * alpha) * k, (16 + 12 * alpha) * k, 0, 0, TAU);
         ctx.fill();
       }
     }
 
     function drawCrosshair(now) {
       const camera = getCameraConfig();
-      const x = canvas.width * 0.5 + (world.player.turretAngle / TURRET_LIMIT) * 96;
+      const x = viewW * 0.5 + (world.player.turretAngle / TURRET_LIMIT) * 96;
       const y = camera.crosshairY;
       const target = getAimTarget();
       const linedUp = !!target;
@@ -3079,6 +3319,31 @@ The enemy is in full retreat.</p>
         ctx.strokeStyle = "rgba(152,240,141,0.82)";
         ctx.lineWidth = 2.5;
         ctx.strokeRect(x - 42, y - 42, 84, 84);
+      }
+      const markerAge = now - world.hitMarkerAt;
+      if (markerAge < 200) {
+        const a = 1 - markerAge / 200;
+        ctx.strokeStyle = `rgba(255,255,255,${a})`;
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+          ctx.moveTo(x + sx * 12, y + sy * 12);
+          ctx.lineTo(x + sx * 22, y + sy * 22);
+        }
+        ctx.stroke();
+      }
+      const streakLeft = STREAK_WINDOW_MS - (now - world.streak.lastKillAt);
+      if (world.streak.count > 1 && streakLeft > 0) {
+        const mult = Math.min(4, world.streak.count);
+        ctx.textAlign = "center";
+        ctx.font = "800 18px Trebuchet MS";
+        ctx.fillStyle = mult >= 3 ? "#ff9f58" : "#ffe27a";
+        ctx.strokeStyle = "rgba(60,32,12,0.6)";
+        ctx.lineWidth = 4;
+        ctx.strokeText(`STREAK x${mult}`, x, y - 54);
+        ctx.fillText(`STREAK x${mult}`, x, y - 54);
+        ctx.fillStyle = "rgba(255,226,122,0.85)";
+        ctx.fillRect(x - 36, y - 48, 72 * (streakLeft / STREAK_WINDOW_MS), 3);
       }
 
       ctx.textAlign = "center";
@@ -3107,52 +3372,88 @@ The enemy is in full retreat.</p>
     }
 
     function drawWeatherOverlay(now) {
-      if (now - world.player.lastHitAt < 180) {
-        ctx.fillStyle = "rgba(255,230,190,0.26)";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      const hurtAge = now - world.player.lastHitAt;
+      if (hurtAge < 650) {
+        const a = 1 - hurtAge / 650;
+        const vignette = ctx.createRadialGradient(viewW / 2, viewH / 2, Math.min(viewW, viewH) * 0.25, viewW / 2, viewH / 2, Math.max(viewW, viewH) * 0.7);
+        vignette.addColorStop(0, "rgba(200,20,10,0)");
+        vignette.addColorStop(1, `rgba(200,20,10,${0.55 * a})`);
+        ctx.fillStyle = vignette;
+        ctx.fillRect(0, 0, viewW, viewH);
+      }
+      // A shell aimed at you lands under your own tank, out of view, so warn in screen space.
+      const incoming = world.projectiles
+        .filter((shot) => shot.kind === "mortarShell" && !shot.resolved && Math.hypot(world.player.x - shot.x1, world.player.y - shot.y1) < MORTAR_BLAST_RADIUS * 1.15)
+        .sort((a, b) => a.landAt - b.landAt)[0];
+      if (incoming && !world.gameOver) {
+        const left = Math.max(0, incoming.landAt - now);
+        const urgency = 1 - left / MORTAR_FLIGHT_MS;
+        const flash = 0.5 + Math.sin(now * (0.02 + urgency * 0.03)) * 0.5;
+        const edge = ctx.createLinearGradient(0, viewH, 0, viewH * 0.55);
+        edge.addColorStop(0, `rgba(255,50,30,${0.25 + 0.35 * flash * urgency})`);
+        edge.addColorStop(1, "rgba(255,50,30,0)");
+        ctx.fillStyle = edge;
+        ctx.fillRect(0, viewH * 0.55, viewW, viewH * 0.45);
+        ctx.textAlign = "center";
+        ctx.font = `800 ${viewH < 500 ? 20 : 26}px Trebuchet MS`;
+        ctx.lineWidth = 5;
+        ctx.strokeStyle = "rgba(70,10,0,0.7)";
+        const label = `INCOMING — MOVE! ${(left / 1000).toFixed(1)}`;
+        const y = viewH < 500 ? viewH * 0.17 : viewH * 0.3;
+        ctx.strokeText(label, viewW / 2, y);
+        ctx.fillStyle = flash > 0.5 ? "#ffefe0" : "#ff7a5c";
+        ctx.fillText(label, viewW / 2, y);
+      }
+      if (world.player.health === 1 && !world.gameOver) {
+        const beat = 0.16 + Math.sin(now * 0.008) * 0.08;
+        const low = ctx.createRadialGradient(viewW / 2, viewH / 2, Math.min(viewW, viewH) * 0.35, viewW / 2, viewH / 2, Math.max(viewW, viewH) * 0.7);
+        low.addColorStop(0, "rgba(160,10,10,0)");
+        low.addColorStop(1, `rgba(160,10,10,${beat})`);
+        ctx.fillStyle = low;
+        ctx.fillRect(0, 0, viewW, viewH);
       }
       if (world.bonusRound.active) {
         const glow = 0.08 + Math.sin(now * 0.008) * 0.05;
         ctx.fillStyle = `rgba(60, 14, 122, ${0.16 + glow})`;
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillRect(0, 0, viewW, viewH);
         ctx.strokeStyle = "rgba(255,255,255,0.08)";
         ctx.lineWidth = 2;
         for (let i = 0; i < 16; i += 1) {
-          const y = (i * 54 + now * 0.08) % (canvas.height + 50) - 25;
+          const y = (i * 54 + now * 0.08) % (viewH + 50) - 25;
           ctx.beginPath();
           ctx.moveTo(-20, y);
-          ctx.lineTo(canvas.width + 20, y - 14);
+          ctx.lineTo(viewW + 20, y - 14);
           ctx.stroke();
         }
       } else if (world.weather === "dust") {
         ctx.fillStyle = "rgba(211,169,112,0.32)";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillRect(0, 0, viewW, viewH);
         ctx.strokeStyle = "rgba(249,224,164,0.12)";
         ctx.lineWidth = 2;
         for (let i = 0; i < 24; i += 1) {
-          const y = (i * 37 + now * 0.05) % (canvas.height + 40) - 20;
+          const y = (i * 37 + now * 0.05) % (viewH + 40) - 20;
           ctx.beginPath();
           ctx.moveTo(-20, y);
-          ctx.lineTo(canvas.width + 20, y + 18);
+          ctx.lineTo(viewW + 20, y + 18);
           ctx.stroke();
         }
       } else if (world.weather === "sunset") {
         ctx.fillStyle = "rgba(255,128,74,0.14)";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillRect(0, 0, viewW, viewH);
       }
       if (getHazardType() === "fog") {
         ctx.fillStyle = `rgba(220,214,202,${currentTheater().modifiers.fogOpacity})`;
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillRect(0, 0, viewW, viewH);
       }
     }
 
     function drawMessage(now) {
       if (now >= world.messageUntil || !world.messageText) return;
       const alpha = clamp((world.messageUntil - now) / 500, 0, 1);
-      const width = Math.min(340, canvas.width - 32);
+      const width = Math.min(340, viewW - 32);
       const height = 54;
-      const x = canvas.width * 0.5 - width / 2;
-      const y = canvas.height * 0.2;
+      const x = viewW * 0.5 - width / 2;
+      const y = viewH * 0.2;
       ctx.fillStyle = `rgba(255,246,216,${0.88 * alpha})`;
       ctx.strokeStyle = `rgba(176,112,43,${0.35 * alpha})`;
       ctx.lineWidth = 3;
@@ -3163,31 +3464,39 @@ The enemy is in full retreat.</p>
       ctx.fillStyle = `rgba(77,51,24,${alpha})`;
       ctx.textAlign = "center";
       ctx.font = "700 24px Trebuchet MS";
-      ctx.fillText(world.messageText, canvas.width * 0.5, y + 35);
+      ctx.fillText(world.messageText, viewW * 0.5, y + 35);
     }
 
     function drawGameOver() {
       if (!world.gameOver) return;
       ctx.fillStyle = "rgba(0,0,0,0.64)";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillRect(0, 0, viewW, viewH);
       ctx.fillStyle = "#fff1cb";
       ctx.textAlign = "center";
       ctx.font = "700 48px Trebuchet MS";
-      ctx.fillText("Game Over", canvas.width * 0.5, canvas.height * 0.46);
+      ctx.fillText("Game Over", viewW * 0.5, viewH * 0.46);
       ctx.font = isTouchDevice ? "700 30px Trebuchet MS" : "24px Trebuchet MS";
-      ctx.fillText(isTouchDevice ? "Tap to Play Again" : "Press Enter to restart", canvas.width * 0.5, canvas.height * 0.54);
+      ctx.fillText(isTouchDevice ? "Tap to Play Again" : "Press Enter to restart", viewW * 0.5, viewH * 0.54);
       if (isTouchDevice) {
         ctx.fillStyle = "rgba(255, 241, 203, 0.12)";
-        ctx.fillRect(0, canvas.height * 0.58, canvas.width, canvas.height * 0.42);
+        ctx.fillRect(0, viewH * 0.58, viewW, viewH * 0.42);
       }
     }
 
     function render(now) {
+      const shaking = now < world.shake.until && !world.paused;
+      const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      ctx.save();
+      if (shaking && !reduceMotion) {
+        const m = world.shake.magnitude * ((world.shake.until - now) / 400);
+        ctx.translate(rand(-1, 1) * Math.min(m, world.shake.magnitude), rand(-1, 1) * Math.min(m, world.shake.magnitude) * 0.6);
+      }
       drawSky();
       drawGround();
       drawPickups(now);
       drawEnemies(now);
       drawShotsAndEffects(now);
+      ctx.restore();
       drawEdgeIndicators();
       drawCrosshair(now);
       drawBarrel(now);
@@ -3254,28 +3563,58 @@ The enemy is in full retreat.</p>
       }
     }
 
+    // Floating joystick: the stick appears wherever the left thumb lands, so
+    // players never have to find a small fixed circle without looking.
+    const joystickBase = document.getElementById("joystickBase");
+    function joystickRest() {
+      const base = joystickBase.getBoundingClientRect();
+      const shift = (joystickBase.style.transform.match(/-?[\d.]+/g) || [0, 0]).map(Number);
+      return { x: base.left + base.width / 2 - (shift[0] || 0), y: base.top + base.height / 2 - (shift[1] || 0), r: base.width * 0.42 };
+    }
+
+    function startJoystick(clientX, clientY) {
+      const rest = joystickRest();
+      touchState.originX = clientX;
+      touchState.originY = clientY;
+      touchState.restX = rest.x;
+      touchState.restY = rest.y;
+      touchState.radius = rest.r;
+      const ox = clientX - rest.x;
+      const oy = clientY - rest.y;
+      joystickBase.style.transform = `translate(${ox}px, ${oy}px)`;
+      joystickZone.classList.add("active");
+      updateJoystick(clientX, clientY);
+    }
+
     function updateJoystick(clientX, clientY) {
-      const base = document.getElementById("joystickBase").getBoundingClientRect();
-      const cx = base.left + base.width / 2;
-      const cy = base.top + base.height / 2;
-      const dx = clientX - cx;
-      const dy = clientY - cy;
+      const radius = touchState.radius || 42;
+      const dx = clientX - touchState.originX;
+      const dy = clientY - touchState.originY;
       const len = Math.hypot(dx, dy) || 1;
-      const radius = Math.min(42, len);
-      touchState.moveX = clamp(dx / 42, -1, 1);
-      touchState.moveY = clamp(dy / 42, -1, 1);
-      joystickStick.style.transform = `translate(${(dx / len) * radius}px, ${(dy / len) * radius}px)`;
+      const travel = Math.min(radius, len);
+      // Small dead zone per axis so driving straight doesn't drift into a turn.
+      const axis = (value) => {
+        const v = clamp(value / radius, -1, 1);
+        return Math.abs(v) < 0.14 ? 0 : Math.sign(v) * (Math.abs(v) - 0.14) / 0.86;
+      };
+      touchState.moveX = axis(dx);
+      touchState.moveY = axis(dy);
+      const ox = touchState.originX - touchState.restX + (dx / len) * travel;
+      const oy = touchState.originY - touchState.restY + (dy / len) * travel;
+      joystickStick.style.transform = `translate(${ox}px, ${oy}px)`;
     }
 
     function updateJoystickStick() {
       joystickStick.style.transform = "translate(0px, 0px)";
+      joystickBase.style.transform = "";
+      joystickZone.classList.remove("active");
     }
 
     // Mobile restart handling keeps game-over recovery touch-friendly instead of keyboard-only.
     function handleMobileRestart(event) {
       if (!isTouchDevice || !world.gameOver || world.victory) return;
       if (event.target.closest("#endingOverlay, #helpPanel, #pauseOverlay")) return;
-      if (event.clientY < canvas.height * 0.42) return;
+      if (event.clientY < viewH * 0.42) return;
       event.preventDefault();
       resetGame();
     }
@@ -3408,7 +3747,7 @@ The enemy is in full retreat.</p>
       event.preventDefault();
       touchState.joystickId = event.pointerId;
       joystickZone.setPointerCapture(event.pointerId);
-      updateJoystick(event.clientX, event.clientY);
+      startJoystick(event.clientX, event.clientY);
     });
     joystickZone.addEventListener("pointermove", (event) => {
       if (touchState.joystickId !== event.pointerId) return;

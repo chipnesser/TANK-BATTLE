@@ -17,7 +17,7 @@
       name: "Amber Canyon", hazard: "ridges", backdrop: "mesa",
       palette: { sky: ["#9ccddd", "#e8c797"], ground: ["#cfa274", "#bd885c", "#a7744b"], hills: "#a96e47", rocks: "#78543d", channel: "rgba(135,90,60,.3)" },
       weatherModes: ["clear", "dust", "sunset"], initialWeather: "clear",
-      spawnWeights: { jeep: 2, tank: 2 }, maxEnemies: 4, spawnDelay: 1950,
+      spawnWeights: { jeep: 2, tank: 2, mortar: 1 }, maxEnemies: 4, spawnDelay: 1950,
       modifiers: { movement: 1, waterSlowdown: 0.55, fogOpacity: 0 },
       terrain: {
         markCount: 200, rockFraction: 0.44, water: [],
@@ -34,7 +34,7 @@
       name: "Mist Basin", hazard: "fog", backdrop: "lowRidges",
       palette: { sky: ["#a6bec5", "#d8d7c4"], ground: ["#b6b295", "#a39c7d", "#8c8669"], hills: "#8d968c", rocks: "#65716a", channel: "rgba(118,130,117,.3)" },
       weatherModes: ["clear", "sunset"], initialWeather: "clear",
-      spawnWeights: { jeep: 2, tank: 3 }, maxEnemies: 3, spawnDelay: 2200,
+      spawnWeights: { jeep: 2, tank: 3, mortar: 1 }, maxEnemies: 3, spawnDelay: 2200,
       modifiers: { movement: 1, waterSlowdown: 0.55, fogOpacity: 0.18 },
       terrain: {
         markCount: 180, rockFraction: 0.35, ridges: [], water: [],
@@ -46,7 +46,7 @@
       name: "Oasis Crossing", hazard: "water", backdrop: "river",
       palette: { sky: ["#93cfdb", "#dce8b9"], ground: ["#bdc08b", "#aaa779", "#939566"], hills: "#8ea272", rocks: "#6f7761", channel: "rgba(102,143,128,.33)" },
       weatherModes: ["clear", "sunset"], initialWeather: "clear",
-      spawnWeights: { jeep: 3, tank: 3 }, maxEnemies: 4, spawnDelay: 2200,
+      spawnWeights: { jeep: 3, tank: 3, mortar: 2 }, maxEnemies: 4, spawnDelay: 2200,
       modifiers: { movement: 1, waterSlowdown: 0.55, fogOpacity: 0 },
       terrain: {
         markCount: 180, rockFraction: 0.25,
@@ -62,7 +62,7 @@
   const DEFAULT_CAMPAIGN = [
     { theater: "dunes", arenaName: "Opening Skirmish", challenge: "Fast Jeeps", killQuota: 15,
       boss: { name: "Boss 1", count: 1, hp: 6, megaDamage: 4, speed: 19, size: 1.7, color: "#b74c39", turret: "#7d2f23", fire: [3800, 5200] } },
-    { theater: "canyon", arenaName: "Armor Push", challenge: "Tanks Added", killQuota: 15,
+    { theater: "canyon", arenaName: "Armor Push", challenge: "Tanks & Mortars", killQuota: 15,
       boss: { name: "Boss 2", count: 1, hp: 10, megaDamage: 4, speed: 16, size: 1.95, color: "#9f4738", turret: "#6a271f", fire: [4200, 5800] } },
     { theater: "fog", arenaName: "Fog Front", challenge: "Fog Zone", killQuota: 15,
       boss: { name: "Boss 3", count: 2, hp: 8, megaDamage: 3, speed: 17, size: 1.8, color: "#b4583f", turret: "#6d2f24", fire: [4000, 5600] } },
@@ -84,7 +84,7 @@
   function weights(value) {
     if (!value || !Object.keys(value).length) throw new Error("Empty enemy mix");
     for (const [kind, weight] of Object.entries(value)) {
-      if (!["jeep", "tank"].includes(kind)) throw new Error(`Unknown enemy: ${kind}`);
+      if (!["jeep", "tank", "mortar"].includes(kind)) throw new Error(`Unknown enemy: ${kind}`);
       positive(weight, "enemy weight");
     }
   }

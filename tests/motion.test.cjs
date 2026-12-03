@@ -75,27 +75,43 @@ test('browsers without permission API can receive orientation', async () => {
   assert.equal(r.controls.calibrated, true);
 });
 
-test('first real reading calibrates an inclined device without drift', async () => {
+test('level is neutral at any recline; tilt never drives the tank', async () => {
   const r = rig(); await r.controls.enable();
   assert.equal(r.controls.calibrated, false);
   assert.deepEqual(r.controls.read(1), { move: 0, turn: 0 });
-  r.emit(60, 25);
-  assert.equal(r.controls.calibrated, true);
-  assert.deepEqual(r.controls.read(1), { move: 0, turn: 0 });
-  r.emit(45, 40);
+  // Upright, reclined and flat holds are all straight ahead when level.
+  for (const beta of [90, 60, 30, 5]) {
+    r.emit(beta, 0);
+    assert.equal(r.controls.calibrated, true);
+    assert.deepEqual(r.controls.read(1), { move: 0, turn: 0 });
+  }
+  r.emit(45, 30);
   const axes = r.controls.read(1);
-  assert(axes.move > 0);
-  assert(axes.turn > 0);
-  assert(axes.move <= 1 && axes.turn <= 1);
+  assert.equal(axes.move, 0);
+  assert(axes.turn > 0 && axes.turn <= 1);
 });
 
-test('dead zones, forward/reverse, left/right and recenter', async () => {
-  const r = rig(); await r.controls.enable(); r.emit(30, 0);
-  r.emit(32, 2); assert.deepEqual(r.controls.read(1), { move: 0, turn: 0 });
-  r.emit(10, 20); assert(r.controls.read(1).move > 0); assert(r.controls.read(1).turn > 0);
-  r.emit(50, -20); assert(r.controls.read(1).move < 0); assert(r.controls.read(1).turn < 0);
+test('dead zone, left/right, full lock and straighten offset', async () => {
+  const r = rig(); await r.controls.enable();
+  r.emit(60, 2); assert.deepEqual(r.controls.read(1), { move: 0, turn: 0 });
+  r.emit(60, 20); assert(r.controls.read(1).turn > 0);
+  r.emit(60, -20); assert(r.controls.read(1).turn < 0);
+  r.emit(40, 70); assert.equal(r.controls.read(1).turn, 1);
+  // A crooked hold can be set as straight ahead, bounded to a sane range.
+  r.emit(60, 12);
   assert.equal(r.controls.recenter(), true);
   assert.deepEqual(r.controls.read(1), { move: 0, turn: 0 });
+  r.emit(60, 89); r.controls.recenter();
+  assert(Math.abs(r.controls.offset) <= 25);
+});
+
+test('steering is stable when the device is held upright like a wheel', async () => {
+  const r = rig(); await r.controls.enable();
+  // Near-upright wobble in pitch must not swing the steering.
+  for (const beta of [84, 88, 92, 96]) {
+    r.emit(beta, 1.5);
+    assert.equal(r.controls.read(1).turn, 0);
+  }
 });
 
 test('null, NaN and infinite readings never reach the engine', async () => {
@@ -116,20 +132,20 @@ test('no events times out and removes listeners; retry succeeds', async () => {
   assert.equal(r.permissionCalls, 1);
 });
 
-test('a stalled sensor stops movement even after tilting', async () => {
-  const r = rig(); await r.controls.enable(); r.emit(0, 0); r.emit(-20, 20);
-  assert(r.controls.read(1).move > 0);
-  r.advance(1600);
+test('a stalled sensor stops steering even after tilting', async () => {
+  const r = rig(); await r.controls.enable(); r.emit(60, 0); r.emit(60, 25);
+  assert(r.controls.read(1).turn > 0);
+  r.advance(2600);
   assert.deepEqual(r.controls.read(1), { move: 0, turn: 0 });
   assert.equal(r.controls.enabled, false);
 });
 
 for (const angle of [90, -90, 180]) {
-  test(`screen rotation ${angle} maps visible axes and recenters`, async () => {
+  test(`screen rotation ${angle} maps visible axes`, async () => {
     const r = rig(); await r.controls.enable(); r.emit(0, 0);
     r.rotate(angle);
-    assert.deepEqual(r.controls.read(1), { move: 0, turn: 0 });
     r.emit(0, 0);
+    assert.deepEqual(r.controls.read(1), { move: 0, turn: 0 });
     const radians = angle * Math.PI / 180;
     // Visible right tilt expressed in portrait device coordinates.
     r.emit(-20 * Math.sin(radians), 20 * Math.cos(radians));
@@ -138,11 +154,10 @@ for (const angle of [90, -90, 180]) {
   });
 }
 
-test('orientation angle change without event also waits for a fresh neutral', async () => {
-  const r = rig(); await r.controls.enable(); r.emit(0, 0); r.emit(0, 20);
+test('screen rotation needs no recentering: level stays level', async () => {
+  const r = rig(); await r.controls.enable(); r.emit(0, 0);
   r.host.screen.orientation.angle = 90;
-  assert.deepEqual(r.controls.read(1), { move: 0, turn: 0 });
-  r.emit(30, 10); assert.deepEqual(r.controls.read(1), { move: 0, turn: 0 });
+  r.emit(0, 0); assert.deepEqual(r.controls.read(1), { move: 0, turn: 0 });
 });
 
 test('Safari legacy window.orientation is supported', async () => {
