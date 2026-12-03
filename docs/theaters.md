@@ -7,7 +7,7 @@ read the same definitions; there is no separate game per theater.
 | Existing encounter | Environment | Distinct features |
 | --- | --- | --- |
 | Opening Skirmish | Sunlit Dunes | Original warm sand, rounded dunes, open ground, jeeps |
-| Armor Push | Amber Canyon | Rust colors, mesas, ridges, rock barriers, jeep/tank mix |
+| Armor Push | Amber Canyon | Rust colors, mesas, ridges, rock barriers, jeep/tank/mortar mix |
 | Fog Front | Mist Basin | Muted sky/ground, low ridges, ruins, fog, more tanks |
 | Wet Crossing | Oasis Crossing | Green banks, low hills, water pools, 55% speed in water |
 
@@ -80,3 +80,5 @@ Run both test suites after editing data. The compiler validates enemy mixes,
 kill quotas, boss essentials, intervals and obstacle footprints. A new renderer
 style or hazard mechanic requires one shared engine extension; adding encounters
 or variants using the existing fields requires only data changes.
+
+Enemy kinds accepted in `spawnWeights` and boss `support`: `jeep`, `tank`, `mortar`.

@@ -72,9 +72,13 @@ async function normalControls() {
       const { page, context, errors } = await open({ viewport, hasTouch: true, isMobile: true });
       assert(await page.locator('#mobileControls').isVisible());
       // Use real pointer capture with a mouse in a touch-emulated browser.
-      const rect = await page.locator('#joystickBase').boundingBox();
-      await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2 - 40);
+      // Floating stick: thumb down anywhere in the left zone, then push up.
+      const rect = await page.locator('#joystickZone').boundingBox();
+      const sx = rect.x + rect.width * 0.4, sy = rect.y + rect.height * 0.6;
+      await page.mouse.move(sx, sy);
       await page.mouse.down();
+      assert.equal(await page.evaluate(() => touchState.moveY), 0);
+      await page.mouse.move(sx, sy - 50, { steps: 4 });
       await page.waitForFunction(() => world.player.x > 15);
       assert((await page.evaluate(() => world.player.x)) > 12);
       await page.mouse.up();
@@ -173,13 +177,23 @@ async function motionIntegration() {
     const { page, context, errors } = await open({ hasTouch: true }, sensorInit());
     await page.locator('#gyroToggle').click();
     await page.waitForFunction(() => motionControls.enabled);
-    await emit(page, 60, 25);
+    await emit(page, 60, 0);
     assert.equal(await page.evaluate(() => motionControls.calibrated), true);
     await page.evaluate(() => { world.paused = true; world.player.x = 0; world.player.angle = 0; });
-    await emit(page, 45, 40);
-    const moving = await page.evaluate(() => { updatePlayer(1, performance.now()); return { x: world.player.x, angle: world.player.angle }; });
-    assert(moving.x > 0 && moving.angle > 0);
-    await emit(page, 60, 25);
+    await emit(page, 60, 30);
+    // Tilt alone turns in place; it never drives.
+    const tilted = await page.evaluate(() => { updatePlayer(1, performance.now()); return { x: world.player.x, angle: world.player.angle }; });
+    assert(Math.abs(tilted.x) < 0.01 && tilted.angle > 0);
+    // Thumb drives while tilt steers; a small sideways thumb drift doesn't steal steering.
+    const driving = await page.evaluate(() => {
+      world.player.x = 0; world.player.y = 0; world.player.angle = 0;
+      touchState.joystickId = 7; touchState.moveY = -1; touchState.moveX = -0.2;
+      updatePlayer(1, performance.now());
+      touchState.joystickId = null; touchState.moveY = 0; touchState.moveX = 0;
+      return { distance: Math.hypot(world.player.x, world.player.y), angle: world.player.angle };
+    });
+    assert(driving.distance > 150 && driving.angle > 0);
+    await emit(page, 60, 0);
     const manual = await page.evaluate(() => {
       world.player.x = 0; world.player.y = 0; world.player.angle = 0;
       keys.KeyW = true; keys.KeyA = true;
@@ -210,7 +224,7 @@ async function motionIntegration() {
     const { page, context, errors } = await open({ hasTouch: true }, sensorInit());
     await page.locator('#gyroToggle').click();
     await page.waitForFunction(() => !motionControls.enabled && !motionControls.pending, { }, { timeout: 6000 });
-    assert.match(await page.evaluate(() => motionControls.status), /No motion readings/);
+    assert.match(await page.evaluate(() => motionControls.status), /No tilt readings/);
     assert.deepEqual(errors, []);
     await context.close();
   });
@@ -304,7 +318,7 @@ async function campaignChecks() {
     });
     assert.equal(result.firstHp, 1);
     assert.equal(result.firstScore, 0);
-    assert.equal(result.secondScore, 1);
+    assert.equal(result.secondScore, 150);
     assert.equal(result.hitEffect, true);
     assert.equal(result.delayedHp, 1); assert.equal(result.afterTwoHits, 2); assert.equal(result.regenerated, 3);
     assert.deepEqual(result.mega, { hp: 2, ammo: 0, reload: true, duration: 2600 });
@@ -373,10 +387,68 @@ async function campaignChecks() {
   });
 }
 
+async function refreshChecks() {
+  await test('mortars telegraph, can be dodged, and hurt when you stand still', async () => {
+    const { page, context, errors } = await open();
+    const result = await page.evaluate(() => {
+      resetGame(); world.enemies = [];
+      const now = performance.now();
+      spawnEnemy(now, 'mortar');
+      const mortar = world.enemies[0]; mortar.x = 800; mortar.y = 0;
+      fireMortar(mortar, now);
+      const shell = world.projectiles.find(p => p.kind === 'mortarShell');
+      updateProjectiles(0, now + 1000);
+      const midFlightHp = world.player.health;
+      // Dodge: drive well clear before it lands.
+      world.player.x = -400;
+      updateProjectiles(0, now + MORTAR_FLIGHT_MS + 5);
+      const dodgedHp = world.player.health;
+      world.player.x = 0; world.player.invincibleUntil = 0;
+      fireMortar(mortar, now + 3000);
+      updateProjectiles(0, now + 3000 + MORTAR_FLIGHT_MS + 5);
+      return { hasShell: !!shell, midFlightHp, dodgedHp, hitHp: world.player.health };
+    });
+    assert.equal(result.hasShell, true);
+    assert.equal(result.midFlightHp, 5);
+    assert.equal(result.dodgedHp, 5);
+    assert.equal(result.hitHp, 4);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  await test('kill streaks multiply points but not campaign progress', async () => {
+    const { page, context, errors } = await open();
+    const result = await page.evaluate(() => {
+      resetGame(); world.enemies = [];
+      const now = performance.now();
+      for (let i = 0; i < 5; i += 1) { spawnEnemy(now, 'jeep'); damageEnemy(world.enemies.at(-1), 9, now + i * 1000); }
+      const chained = { score: world.score, kills: world.regularKills, best: world.streak.bestMultiplier };
+      spawnEnemy(now, 'jeep'); damageEnemy(world.enemies.at(-1), 9, now + 20000);
+      return { chained, after: world.score, popups: world.effects.filter(e => e.kind === 'popup').length };
+    });
+    // 100 + 200 + 300 + 400 + 400, then a broken streak adds 100.
+    assert.deepEqual(result.chained, { score: 1400, kills: 5, best: 4 });
+    assert.equal(result.after, 1500);
+    assert.equal(result.popups, 6);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  await test('phone barrel stays below the crosshair; canvas renders at device resolution', async () => {
+    const { page, context, errors } = await open({ viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true, deviceScaleFactor: 3 });
+    const geo = await page.evaluate(() => ({ tip: getBarrelGeometry().tipY, cross: getCameraConfig().crosshairY, cw: canvas.width, vw: viewW }));
+    assert(geo.tip > geo.cross + 40, JSON.stringify(geo));
+    assert.equal(geo.cw, geo.vw * 2);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+}
+
 (async () => {
   browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
   await normalControls();
   await motionIntegration();
   await campaignChecks();
+  await refreshChecks();
   console.log(`${passed} browser checks passed.`);
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => { if (browser) await browser.close(); });
